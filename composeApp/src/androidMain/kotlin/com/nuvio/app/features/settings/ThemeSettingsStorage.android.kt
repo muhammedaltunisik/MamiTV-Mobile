@@ -102,7 +102,7 @@ actual object ThemeSettingsStorage {
         if (value != null) return value
         val legacy = preferences?.getString(ProfileScopedKey.of(selectedAppLanguageKey), null)
         if (legacy != null) saveSelectedAppLanguage(legacy)
-        return legacy
+        return legacy ?: AppLanguage.TURKISH.code
     }
 
     actual fun saveSelectedAppLanguage(languageCode: String) {
