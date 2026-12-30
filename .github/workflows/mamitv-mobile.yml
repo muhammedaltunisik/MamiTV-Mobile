@@ -26,7 +26,9 @@ jobs:
           set -euo pipefail
           touch local.properties
           sed -i "s/^CURRENT_PROJECT_VERSION=.*/CURRENT_PROJECT_VERSION=$((10000+GITHUB_RUN_NUMBER))/;s/^MARKETING_VERSION=.*/MARKETING_VERSION=1.2.$GITHUB_RUN_NUMBER/" iosApp/Configuration/Version.xcconfig
-          ./gradlew --max-workers=2 :androidApp:assembleFullRelease
+          ./gradlew --no-daemon --max-workers=2 -Pkotlin.compiler.execution.strategy=in-process \
+            "-Dorg.gradle.jvmargs=-Xmx8192m -XX:MaxMetaspaceSize=1536m -Dfile.encoding=UTF-8" \
+            :androidApp:assembleFullRelease
       - uses: actions/upload-artifact@v6
         with:
           name: unsigned
