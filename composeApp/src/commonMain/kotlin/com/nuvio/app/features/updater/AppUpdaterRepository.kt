@@ -40,10 +40,10 @@ internal object AppUpdaterRepository {
     suspend fun getLatestChannelUpdate(channel: UpdateChannel): Result<AppUpdate> = runCatching {
         val response = httpRequestRaw(
             method = "GET",
-            url = "https://api.github.com/repos/NuvioMedia/NuvioMobile/${releasePath(channel)}",
+            url = "https://api.github.com/repos/muhammedaltunisik/MamiTV-Mobile/${releasePath(channel)}",
             headers = mapOf(
                 "Accept" to "application/vnd.github+json",
-                "User-Agent" to "NuvioMobile",
+                "User-Agent" to "MamiTV-Mobile",
             ),
             body = "",
         )
@@ -95,11 +95,11 @@ internal object AppUpdaterRepository {
                 asset.contentType == "application/vnd.android.package-archive"
         }
         for (abi in supportedAbis) {
-            apkAssets.firstOrNull { it.name.contains(abi, ignoreCase = true) }?.let { return it }
+            apkAssets.firstOrNull { Regex("(^|[-_.])${Regex.escape(abi)}([-.]|$)", RegexOption.IGNORE_CASE).containsMatchIn(it.name) }?.let { return it }
         }
         return apkAssets.firstOrNull { asset ->
             val name = asset.name.lowercase()
             name.contains("universal") || name.contains("all")
-        } ?: apkAssets.firstOrNull()
+        } ?: apkAssets.firstOrNull { asset -> listOf("arm64-v8a", "armeabi-v7a", "x86").none { asset.name.contains(it, ignoreCase = true) } }
     }
 }

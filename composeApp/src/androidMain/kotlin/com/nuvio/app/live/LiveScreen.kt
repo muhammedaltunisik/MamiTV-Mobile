@@ -65,6 +65,7 @@ internal fun LiveScreen(
         if (rows.isNotEmpty() && (!full || drawer)) list.scrollToItem(if (query.isBlank()) (pos-1).coerceAtLeast(0) else 0)
     }
     LaunchedEffect(active,revision) {
+        if (live.burst) delay(75)
         withContext(Dispatchers.IO) {
             val names = (-3..3).map { live.channels[(active+it).mod(live.channels.size)].name }
             runCatching { live.guide.read(names) { isActive } }
@@ -84,9 +85,9 @@ internal fun LiveScreen(
         if (full && controls && !drawer && live.frame && !sources) { delay(4000);controls=false }
     }
     fun zap(delta: Int) {
-        if (filter == 2 || query.isNotEmpty() || rows.isEmpty()) { live.select(active + delta); controls=true;return }
-        val next = if (pos < 0) 0 else (pos+delta).mod(rows.size)
-        live.select(rows[next])
+        // Multiple clicks may arrive before Compose renders the new selection.
+        val favorites = if (filter == 1 && query.isEmpty()) rows else emptyList()
+        live.select(zapTarget(live.index, delta, live.channels.size, favorites))
         controls=true
     }
     BackHandler {
@@ -127,7 +128,7 @@ internal fun LiveScreen(
                         val selected=i==active
                         Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
                             .background(if(selected) colors.primary.copy(alpha=.14f) else Color.Transparent)
-                            .clickable { if(i!=active || live.failed) live.select(i);drawer=false;controls=true;searching=false;query="" }
+                            .clickable { if(i!=live.index || live.failed) live.select(i);drawer=false;controls=true;searching=false;query="" }
                             .padding(start=10.dp,end=4.dp).height(68.dp),verticalAlignment=Alignment.CenterVertically) {
                             Text(live.store.numbers[i].toString(),Modifier.width(35.dp),style=MaterialTheme.typography.labelMedium,
                                 color=if(selected) colors.primary else colors.onSurfaceVariant)

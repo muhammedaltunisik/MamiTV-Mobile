@@ -34,6 +34,8 @@ internal class LiveSession(context: Context, val store: LiveStore) {
         .connectTimeout(5,TimeUnit.SECONDS).readTimeout(9,TimeUnit.SECONDS)
         .connectionPool(okhttp3.ConnectionPool(8, 45, TimeUnit.SECONDS)).build()
     private var warming: Job? = null
+    var burst = false
+        private set
     private var lastTap = 0L
     private var zapStart = 0L
     private var fast = true
@@ -107,6 +109,7 @@ internal class LiveSession(context: Context, val store: LiveStore) {
     fun stop() {
         warming?.cancel()
         lastTap = 0
+        burst = false
         handler.removeCallbacksAndMessages(null)
         attempt++
         player?.removeAnalyticsListener(events)
@@ -138,20 +141,21 @@ internal class LiveSession(context: Context, val store: LiveStore) {
         temporary = false
         tried.clear()
         val now = SystemClock.elapsedRealtime()
-        val rapid = fast && now-lastTap < 300
+        val rapid = fast && lastTap != 0L && now-lastTap < 300
+        burst = rapid
         zapStart = now
         lastTap = now
         val chosen = preferred(index)
         if (rapid) {
             handler.removeCallbacksAndMessages(null)
             attempt++
-            player?.stop()
+            player?.let { if (it.playbackState != Player.STATE_IDLE) it.stop() }
             source = chosen
             frame = false
             confirmed = false
             failed = false
             message = "Yayın açılıyor…"
-            handler.postDelayed({ tune(chosen) }, 95L)
+            handler.postDelayed({ tune(chosen) }, 65L)
         } else tune(chosen)
     }
 

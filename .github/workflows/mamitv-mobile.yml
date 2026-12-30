@@ -1,0 +1,76 @@
+name: MamiTV Mobile release
+on:
+  push:
+    branches: [mamitv-mobile]
+permissions:
+  contents: read
+jobs:
+  build:
+    if: github.repository == 'muhammedaltunisik/MamiTV-Mobile'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v6
+      - name: Build unsigned full APKs
+        run: |
+          set -euo pipefail
+          touch local.properties
+          sed -i "s/^CURRENT_PROJECT_VERSION=.*/CURRENT_PROJECT_VERSION=$((10000+GITHUB_RUN_NUMBER))/;s/^MARKETING_VERSION=.*/MARKETING_VERSION=1.2.$GITHUB_RUN_NUMBER/" iosApp/Configuration/Version.xcconfig
+          ./gradlew --max-workers=2 :androidApp:assembleFullRelease
+      - uses: actions/upload-artifact@v6
+        with:
+          name: unsigned
+          path: androidApp/build/outputs/apk/full/release/*.apk
+          if-no-files-found: error
+          retention-days: 1
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency:
+      group: mobile-release-publication
+      cancel-in-progress: false
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          name: unsigned
+      - name: Sign and verify APKs
+        env:
+          STORE: ${{ secrets.MOBILE_SIGNING_STORE }}
+          PASSWORD: ${{ secrets.MOBILE_SIGNING_PASSWORD }}
+        run: |
+          set -euo pipefail
+          tools=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1 | xargs dirname)
+          key=$(mktemp)
+          trap 'rm -f "$key"' EXIT
+          printf '%s' "$STORE" | base64 -d > "$key"
+          for abi in arm64-v8a armeabi-v7a x86_64 x86; do
+            files=( *-"$abi"-*.apk )
+            [[ ${#files[@]} == 1 && -f "${files[0]}" ]]
+            apk="${files[0]}"
+            info=$("$tools/aapt" dump badging "$apk" | sed -n '1p')
+            [[ "$info" == "package: name='com.muhammedaltunisik.mamitv.mobile' "* ]]
+            [[ "$info" == *"versionName='1.2.$GITHUB_RUN_NUMBER' "* ]]
+            [[ "$info" == *"versionCode='$((10000+GITHUB_RUN_NUMBER))' "* ]]
+            out="MamiTV-Mobile-v1.2.$GITHUB_RUN_NUMBER-$abi.apk"
+            "$tools/apksigner" sign --ks "$key" --ks-key-alias mobile --ks-pass env:PASSWORD --out "$out" "$apk"
+            "$tools/apksigner" verify --print-certs "$out" | grep -Fx 'Signer #1 certificate SHA-256 digest: 484f64af85bd38ea40a8ed068bb2192f9429c42087d1f62e1eb9531ba3cda158'
+          done
+      - name: Publish without replacing a newer version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          tag="v1.2.$GITHUB_RUN_NUMBER"
+          latest=true
+          newest=$(gh release list --limit 100 --json tagName --jq '.[].tagName' | sed -n 's/^v1\.2\.\([0-9]*\)$/\1/p' | sort -nr | sed -n '1p')
+          if (( ${newest:-0} > GITHUB_RUN_NUMBER )); then latest=false; fi
+          gh release create "$tag" MamiTV-Mobile-*.apk --target "$GITHUB_SHA" --title "MamiTV Mobile $tag" --notes "Mobil sürüm · $GITHUB_SHA" --latest="$latest"

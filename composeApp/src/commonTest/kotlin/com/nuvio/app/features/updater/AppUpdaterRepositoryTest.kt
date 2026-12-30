@@ -64,6 +64,7 @@ class AppUpdaterRepositoryTest {
                 {"name": "app-x86_64.apk", "browser_download_url": "https://example.com/x86.apk"}
             ]
         }"""
+        assertEquals("app-universal.apk", AppUpdaterRepository.selectUpdate(response, UpdateChannel.STABLE, listOf("x86"))?.assetName)
         assertEquals("app-arm64-v8a.apk", select(response, UpdateChannel.STABLE)?.assetName)
         assertEquals(
             "app-universal.apk",
