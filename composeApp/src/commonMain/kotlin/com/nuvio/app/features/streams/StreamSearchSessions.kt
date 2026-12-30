@@ -64,7 +64,7 @@ internal class StreamSearchTargets(
             serverSources.forEach { add("server:${it.addonId}") }
             usenetSource?.let { add("usenet:${it.configurationKey}") }
             pluginProviderGroups.forEach { group ->
-                add("plugin:${group.addonId}:${group.scrapers.joinToString(",") { it.id }}")
+                add("plugin:${group.addonId}:${group.scrapers.joinToString(",") { it.id + "@" + it.version }}")
             }
             add("debrid:$debridConfiguration")
         }.joinToString("|")

@@ -176,6 +176,10 @@ open class MainActivity : AppCompatActivity() {
             CompositionLocalProvider(
                 LocalLaunchAnimationLoading provides { loadingAnimation = it },
                 LocalLaunchIcon provides launchIcon,
+                LocalLiveLauncher provides { settings ->
+                    startActivity(android.content.Intent(this@MainActivity, com.nuvio.app.live.LiveActivity::class.java)
+                        .putExtra("settings", settings))
+                },
             ) {
                 App()
             }

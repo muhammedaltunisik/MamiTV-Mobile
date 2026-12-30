@@ -86,12 +86,15 @@ object SearchRepository {
             return
         }
 
+        val supplemental = com.nuvio.app.ManagedSources.catalogs.filterNot { base ->
+            addons.any { it.manifestUrl.trimEnd('/').removeSuffix("/manifest.json").equals(base,true) }
+        }.take(2)
         val enabledAddons = addons.enabledAddons()
         val hasPendingAddonManifests = enabledAddons.hasPendingEnabledManifests()
         val addonManifestErrorMessage = enabledAddons.firstEnabledManifestError()
         val activeAddons = enabledAddons.filter { it.manifest != null }
         val serverSearches = ServerCatalog.searchTargets()
-        if (activeAddons.isEmpty() && serverSearches.isEmpty()) {
+        if (activeAddons.isEmpty() && serverSearches.isEmpty() && supplemental.isEmpty()) {
             activeJob?.cancel()
             lastRequestKey = null
             _uiState.value = SearchUiState(
@@ -110,7 +113,7 @@ object SearchRepository {
             addons = activeAddons,
             query = normalizedQuery,
         )
-        if (requests.isEmpty() && serverSearches.isEmpty()) {
+        if (requests.isEmpty() && serverSearches.isEmpty() && supplemental.isEmpty()) {
             activeJob?.cancel()
             lastRequestKey = null
             _uiState.value = SearchUiState(
@@ -121,6 +124,7 @@ object SearchRepository {
         }
 
         val requestKey = buildString {
+            append(supplemental)
             append(normalizedQuery.lowercase())
             append('|')
             append(HomeCatalogSettingsRepository.snapshot().hideUnreleasedContent)
@@ -203,7 +207,28 @@ object SearchRepository {
             }
 
             val completedResults = results.filterNotNull()
-            val sections = results.orderedSections()
+            var sections = results.orderedSections()
+            if (sections.isEmpty() && !hasPendingAddonManifests && supplemental.isNotEmpty()) {
+                sections = kotlinx.coroutines.withTimeoutOrNull(10000L) {
+                    val found = mutableListOf<HomeCatalogSection>()
+                    for (base in supplemental) {
+                        val url = base + "/manifest.json"
+                        try {
+                            val payload = com.nuvio.app.ManagedSources.manifest(url)
+                            val manifest = com.nuvio.app.features.addons.AddonManifestParser.parse(url,payload)
+                            val extra = buildSearchRequests(listOf(ManagedAddon(url,manifest)),normalizedQuery)
+                            for (request in extra.take(4)) {
+                                try { found.add(request.toSection(forceRefresh)) }
+                                catch (e: CancellationException) { throw e }
+                                catch (_: Exception) { continue }
+                            }
+                        } catch (e: CancellationException) { throw e }
+                        catch (_: Exception) { continue }
+                        if (found.isNotEmpty()) break
+                    }
+                    found.toList()
+                }.orEmpty()
+            }
             val firstFailure = completedResults.firstNotNullOfOrNull { result -> result.error?.let { it.serverMessage() ?: it.message } }
             val allFailed = completedResults.isNotEmpty() && completedResults.all { it.error != null }
 
@@ -216,7 +241,7 @@ object SearchRepository {
                     allFailed -> SearchEmptyStateReason.RequestFailed
                     else -> SearchEmptyStateReason.NoResults
                 },
-                errorMessage = if (allFailed) firstFailure else null,
+                errorMessage = if (allFailed && sections.isEmpty()) firstFailure else null,
             )
         }
     }

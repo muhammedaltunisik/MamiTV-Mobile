@@ -62,6 +62,13 @@ internal fun LazyListScope.contentDiscoveryContent(
             isTablet = isTablet,
         ) {
             SettingsGroup(isTablet = isTablet) {
+                val openLive = com.nuvio.app.LocalLiveLauncher.current
+                if (openLive != null) SettingsNavigationRow(
+                    title = "MamiTV • GitHub",
+                    description = "Canlı TV, rehber, logolar ve film/dizi sağlayıcılarını yönet.",
+                    isTablet = isTablet,
+                    onClick = { openLive(true) },
+                )
                 SettingsNavigationRow(
                     title = stringResource(Res.string.compose_settings_page_addons),
                     description = stringResource(

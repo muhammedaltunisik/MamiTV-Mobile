@@ -348,7 +348,7 @@ actual object PluginRepository {
         if (!_uiState.value.pluginsEnabled) return emptyList()
         return _uiState.value.scrapers.filter { scraper ->
             scraper.enabled && scraper.supportsType(type)
-        }
+        } + com.nuvio.app.ManagedSources.additional(_uiState.value.scrapers, type)
     }
 
     actual suspend fun testScraper(scraperId: String): Result<List<PluginRuntimeResult>> {
@@ -399,7 +399,8 @@ actual object PluginRepository {
 
         return runCatching {
             PluginRuntime.executePlugin(
-                code = scraper.code,
+                code = if (scraper.repositoryUrl == "MamiTV" && scraper.id.startsWith("MamiTV:"))
+                    com.nuvio.app.ManagedSources.resolve(scraper) else scraper.code,
                 tmdbId = resolvedTmdbId,
                 mediaType = jsPluginMediaType(normalizePluginType(mediaType), scraper.supportedTypes, season, episode),
                 season = season,
