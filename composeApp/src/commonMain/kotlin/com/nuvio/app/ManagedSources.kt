@@ -8,6 +8,8 @@ internal val LocalLiveLauncher = staticCompositionLocalOf<((Boolean) -> Unit)?> 
 
 // These sources are device-local. Never put private configuration into profile sync.
 internal object ManagedSources {
+    @Volatile var scanSeconds = 40
+    @Volatile var report: (String) -> Unit = {}
     @Volatile var catalogs = emptyList<String>()
     @Volatile var manifest: suspend (String) -> String = { error("Katalog hazır değil") }
     @Volatile var entries: List<PluginScraper> = emptyList()

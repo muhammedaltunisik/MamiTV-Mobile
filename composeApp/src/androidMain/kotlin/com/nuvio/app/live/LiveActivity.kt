@@ -160,6 +160,55 @@ class LiveActivity : ComponentActivity() {
         super.onDestroy()
     }
 
+    @Composable private fun PlaybackOptions() {
+        val prefs = remember { getSharedPreferences("live_tv", MODE_PRIVATE) }
+        val palette = MaterialTheme.colorScheme
+        var fast by remember { mutableStateOf(prefs.getBoolean("fastZap",true)) }
+        var wifi by remember { mutableStateOf(prefs.getBoolean("warmWifi",true)) }
+        var history by remember { mutableStateOf(prefs.getBoolean("history",true)) }
+        @Composable fun toggle(title:String, description:String, value:Boolean, enabled:Boolean = true, update:(Boolean)->Unit) {
+            Row(Modifier.fillMaxWidth().clickable(enabled=enabled) { update(!value) }.padding(vertical=8.dp),
+                verticalAlignment=Alignment.CenterVertically) {
+                Column(Modifier.weight(1f).padding(end=12.dp)) {
+                    Text(title,style=MaterialTheme.typography.titleSmall)
+                    Text("($description)",style=MaterialTheme.typography.bodySmall,color=palette.onSurfaceVariant)
+                }
+                Switch(checked=value,onCheckedChange=update,enabled=enabled)
+            }
+        }
+        @Composable fun seconds(title:String, hint:String, key:String, initial:Int, options:List<Int>) {
+            var current by remember(key) { mutableIntStateOf(prefs.getInt(key,initial)) }
+            Text(title,style=MaterialTheme.typography.titleSmall)
+            Text("($hint)",style=MaterialTheme.typography.bodySmall,color=palette.onSurfaceVariant)
+            Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                options.forEach { n ->
+                    FilterChip(selected=current==n,onClick={
+                        current=n
+                        prefs.edit().putInt(key,n).apply()
+                        if(key=="scanSeconds") ManagedSources.scanSeconds=n
+                    },label={Text("$n sn")})
+                }
+            }
+        }
+        HorizontalDivider()
+        Text("Canlı TV",style=MaterialTheme.typography.titleLarge)
+        toggle("Hızlı zap","Daha kısa başlangıç tamponu kullanır. Sık donma olursa kapat.",fast) {
+            fast=it; prefs.edit().putBoolean("fastZap",it).apply()
+        }
+        toggle("Komşu kanalları hazırla","Sınırsız Wi-Fi bağlantısında önceki ve sonraki kanalın DNS adresini çözer. Yayın indirmez.",wifi,fast) {
+            wifi=it; prefs.edit().putBoolean("warmWifi",it).apply()
+        }
+        toggle("Son izlenenler","Ses ve görüntü başlayan kanalları Son sekmesinde tutar.",history) {
+            history=it; prefs.edit().putBoolean("history",it).apply()
+        }
+        seconds("Yedek yayına geçiş","Yükleme veya donma sürerse diğer kaynağı dener.","waitSeconds",12,listOf(8,12,20))
+        seconds("Kilitli kaynak","Bu süre sonunda sana sorar. Kendiliğinden kilidi kaldırmaz.","lockSeconds",25,listOf(15,25,45,60))
+        HorizontalDivider()
+        Text("Film ve dizi",style=MaterialTheme.typography.titleLarge)
+        seconds("Sağlayıcı tarama süresi","2 sağlayıcıyla başlar, en fazla 4 sağlayıcıya çıkar. Her birine 15 saniye tanır.","scanSeconds",40,listOf(20,40,60))
+        Spacer(Modifier.height(12.dp))
+    }
+
     @Composable private fun Connection(
         loading: Boolean, status: String, close: () -> Unit,
         save: (String,String) -> Unit, clear: () -> Unit
@@ -183,7 +232,8 @@ class LiveActivity : ComponentActivity() {
         Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding().verticalScroll(rememberScrollState())
             .padding(horizontal = 22.dp,vertical = 12.dp),verticalArrangement = Arrangement.spacedBy(14.dp)) {
             IconButton(onClick=close,enabled=!loading) { Icon(Icons.Default.ArrowBack,"Geri") }
-            Text("GitHub bağlantısı",style=MaterialTheme.typography.headlineMedium)
+            Text("Yayın ayarları",style=MaterialTheme.typography.headlineMedium)
+            Text("GitHub bağlantısı",style=MaterialTheme.typography.titleLarge)
             Text("Kanallar, rehber, logolar ve film/dizi sağlayıcıları bu depodan güncellenir. Sonuç bulunamazsa araman ek kataloğa gönderilir.",
                 color=MaterialTheme.colorScheme.onSurfaceVariant)
             OutlinedTextField(repo,{repo=it},Modifier.fillMaxWidth(),enabled=!loading,singleLine=true,
@@ -203,6 +253,7 @@ class LiveActivity : ComponentActivity() {
             if (existing.isNotBlank() || ProviderFeed.local(this@LiveActivity)) {
                 TextButton(onClick={confirm=true},enabled=!loading) { Text("Bağlantıyı kaldır",color=MaterialTheme.colorScheme.error) }
             }
+            PlaybackOptions()
         }
         if (confirm) AlertDialog(onDismissRequest={confirm=false},title={Text("Bağlantı kaldırılsın mı?")},
             text={Text("Bu cihazdaki kanal listesi, favoriler, kilitler ve anahtar silinecek. GitHub deposu değişmeyecek.")},

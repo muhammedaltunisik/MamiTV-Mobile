@@ -143,7 +143,7 @@ internal fun LiveScreen(
                             }
                             IconButton(onClick={live.star(row.id)}) {
                                 Icon(if(row.id in live.stars) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
-                                    "Favori",Modifier.size(19.dp),tint=if(row.id in live.stars) colors.primary else colors.outline)
+                                    "Favori",Modifier.size(19.dp),tint=if(row.id in live.stars) colors.primary else colors.onSurfaceVariant)
                             }
                         }
                     }
@@ -156,7 +156,7 @@ internal fun LiveScreen(
             if (!full) Row(Modifier.fillMaxWidth().padding(horizontal=6.dp),verticalAlignment=Alignment.CenterVertically) {
                 IconButton(onClick=back){Icon(Icons.Default.ArrowBack,"Geri")}
                 Text("Canlı TV",Modifier.weight(1f),style=MaterialTheme.typography.titleLarge,fontWeight=FontWeight.Bold)
-                IconButton(onClick=configure){Icon(Icons.Default.Settings,"GitHub bağlantısı")}
+                IconButton(onClick=configure){Icon(Icons.Default.Settings,"Yayın ayarları")}
             }
             Box((if(full) Modifier.fillMaxSize() else Modifier.fillMaxWidth().aspectRatio(16f/9f))
                 .background(Color.Black)) {
@@ -185,7 +185,7 @@ internal fun LiveScreen(
                                 IconButton(onClick={if(expanded && !landscape) expanded=false else back()}) {Icon(Icons.Default.ArrowBack,"Geri",tint=Color.White)}
                                 IconButton(onClick={drawer=!drawer}) {Icon(Icons.Default.List,"Kanallar",tint=Color.White)}
                                 IconButton(onClick={sources=true}) {Icon(Icons.Default.Tune,"Kaynak seç",tint=Color.White)}
-                                IconButton(onClick=configure) {Icon(Icons.Default.Settings,"GitHub",tint=Color.White)}
+                                IconButton(onClick=configure) {Icon(Icons.Default.Settings,"Yayın ayarları",tint=Color.White)}
                             }
                             if (canPip && live.frame) IconButton(onClick=enterPip) {
                                 Icon(Icons.Default.PictureInPictureAlt,"Küçük pencere",tint=Color.White)

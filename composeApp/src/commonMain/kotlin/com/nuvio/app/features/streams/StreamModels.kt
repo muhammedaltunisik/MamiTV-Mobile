@@ -363,6 +363,7 @@ enum class StreamsEmptyStateReason {
 }
 
 data class StreamsUiState(
+    val remainingProviders: Int = 0,
     val requestToken: String? = null,
     val autoPlayDecided: Boolean = false,
     val groups: List<AddonStreamGroup> = emptyList(),

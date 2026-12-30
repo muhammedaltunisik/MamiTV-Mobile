@@ -22,6 +22,13 @@ import kotlinx.coroutines.flow.transformWhile
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.time.TimeSource
+import com.nuvio.app.ManagedSources
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -67,6 +74,7 @@ internal class StreamSearchTargets(
                 add("plugin:${group.addonId}:${group.scrapers.joinToString(",") { it.id + "@" + it.version }}")
             }
             add("debrid:$debridConfiguration")
+            add("budget:${ManagedSources.scanSeconds}")
         }.joinToString("|")
 }
 
@@ -92,6 +100,8 @@ internal object StreamSearchSessions {
 
     private class Session(val totalTasks: Int) {
         val progress = MutableStateFlow(Progress())
+        var cursor = 0
+        var remaining = 0
         var job: Job? = null
         var completedAtMs: Long? = null
         var invalidated = false
@@ -106,6 +116,8 @@ internal object StreamSearchSessions {
         profileId: Int,
         targets: StreamSearchTargets,
         forceRefresh: Boolean,
+        more: Boolean = false,
+        onRemaining: (Int) -> Unit = {},
     ): Flow<StreamLoadCompletion> = flow {
         val key = StreamSearchKey(
             profileId = profileId,
@@ -115,7 +127,7 @@ internal object StreamSearchSessions {
             episode = targets.episode,
             sourceConfiguration = targets.sourceConfiguration,
         )
-        val session = acquire(key, targets, forceRefresh)
+        val session = acquire(key, targets, forceRefresh, more)
         var emitted = 0
         emitAll(
             session.progress.transformWhile { progress ->
@@ -123,6 +135,7 @@ internal object StreamSearchSessions {
                     emit(progress.completions[emitted])
                     emitted++
                 }
+                if (progress.isComplete && !session.invalidated) onRemaining(session.remaining)
                 !progress.isComplete
             },
         )
@@ -134,11 +147,12 @@ internal object StreamSearchSessions {
         sessions.clear()
     }
 
-    private suspend fun acquire(key: StreamSearchKey, targets: StreamSearchTargets, forceRefresh: Boolean): Session {
+    private suspend fun acquire(key: StreamSearchKey, targets: StreamSearchTargets, forceRefresh: Boolean, more: Boolean): Session {
         var created: Session? = null
         val selected = mutex.withLock {
             removeExpiredLocked()
             removeObsoleteLocked(key)
+            val previous = sessions[key]?.takeIf { more && it.progress.value.isComplete && it.remaining > 0 }
             if (forceRefresh) {
                 sessions.remove(key)?.cancel()
             } else {
@@ -148,10 +162,15 @@ internal object StreamSearchSessions {
                 }
             }
             Session(targets.totalTasks).also { session ->
+                if (previous != null) {
+                    session.progress.value = previous.progress.value.copy(isComplete = false)
+                    session.cursor = previous.cursor
+                }
                 session.job = scope.launch(start = CoroutineStart.LAZY) {
                     try {
                         coroutineScope {
-                            launchStreamSearchTasks(targets, forceRefresh) { completion ->
+                            launchStreamSearchTasks(targets, forceRefresh, previous != null, session.cursor,
+                                { cursor, left -> session.cursor = cursor; session.remaining = left }) { completion ->
                                 session.progress.update { it.copy(completions = it.completions + completion) }
                             }
                         }
@@ -179,7 +198,7 @@ internal object StreamSearchSessions {
                     is StreamLoadCompletion.PluginScraper -> completion.streams.isNotEmpty()
                 }
             }
-            if (hasResults) session.completedAtMs = epochMs() else sessions.remove(key)
+            if (hasResults || session.remaining > 0) session.completedAtMs = epochMs() else sessions.remove(key)
         }
     }
 
@@ -230,14 +249,18 @@ internal object StreamSearchSessions {
     }
 }
 
-/** Queries every addon, server and plugin scraper of [targets] in parallel and reports each result. */
+// Shared across the source picker, player and episode prefetch.
+private val providerSlots = Semaphore(4)
 private fun CoroutineScope.launchStreamSearchTasks(
     targets: StreamSearchTargets,
     forceRefresh: Boolean,
+    continuing: Boolean,
+    offset: Int,
+    saveCursor: (Int, Int) -> Unit,
     onCompletion: (StreamLoadCompletion) -> Unit,
 ) {
     val log = Logger.withTag("StreamSearch")
-    targets.streamAddons.forEach { addon ->
+    if (!continuing) targets.streamAddons.forEach { addon ->
         launch {
             val url = buildAddonResourceUrl(
                 manifestUrl = addon.manifest.transportUrl,
@@ -268,55 +291,93 @@ private fun CoroutineScope.launchStreamSearchTasks(
         }
     }
 
-    targets.serverSources.forEach { source ->
+    if (!continuing) targets.serverSources.forEach { source ->
         launch { onCompletion(StreamLoadCompletion.Addon(source.load())) }
     }
 
-    targets.usenetSource?.let { source ->
+    if (!continuing) targets.usenetSource?.let { source ->
         // Each update replaces the group; it stays loading until every indexer answered.
         launch { source.search().collect { group -> onCompletion(StreamLoadCompletion.Addon(group)) } }
     }
 
-    targets.pluginProviderGroups.forEach { providerGroup ->
-        providerGroup.scrapers.forEach { scraper ->
-            launch {
-                val completion = PluginRepository.executeScraper(
-                    scraper = scraper,
-                    tmdbId = pluginContentId(
-                        videoId = targets.videoId,
-                        season = targets.season,
-                        episode = targets.episode,
-                    ),
-                    mediaType = targets.type,
-                    season = targets.season,
-                    episode = targets.episode,
-                ).fold(
-                    onSuccess = { results ->
-                        StreamLoadCompletion.PluginScraper(
-                            addonId = providerGroup.addonId,
-                            streams = results.map { result ->
-                                result.toStreamItem(
-                                    scraper = scraper,
-                                    addonName = providerGroup.addonName,
-                                    addonId = providerGroup.addonId,
-                                    includeScraperNameInSubtitle = false,
-                                )
-                            },
-                            error = null,
-                        )
-                    },
-                    onFailure = { error ->
-                        log.w(error) { "Plugin scraper failed: ${scraper.name}" }
-                        StreamLoadCompletion.PluginScraper(
-                            addonId = providerGroup.addonId,
-                            streams = emptyList(),
-                            error = error.message ?: getString(Res.string.streams_failed_to_load_scraper, scraper.name),
-                        )
-                    },
-                )
-                onCompletion(completion)
+    val queue = targets.pluginProviderGroups.flatMap { group -> group.scrapers.map { group to it } }
+        .sortedBy { if (it.second.repositoryUrl == "MamiTV") 1 else 0 }
+    if (offset >= queue.size) return
+    launch {
+        val started = TimeSource.Monotonic.markNow()
+        val budget = ManagedSources.scanSeconds * 1000L
+        val lock = Mutex()
+        var cursor = offset
+        val running = MutableStateFlow(0)
+        val peak = MutableStateFlow(0)
+        val hits = MutableStateFlow(0)
+        ManagedSources.report("start offset=$offset available=${queue.size} budgetMs=$budget")
+        val drained = kotlinx.coroutines.CompletableDeferred<Unit>()
+        withTimeoutOrNull(budget) {
+            repeat(minOf(4,queue.size-offset)) { lane ->
+                launch worker@{
+                    if (lane >= 2 && withTimeoutOrNull((lane-1)*3000L) { drained.await() } != null) return@worker
+                    while (true) {
+                        val processed = providerSlots.withPermit {
+                            val index = lock.withLock {
+                                if (cursor >= queue.size || started.elapsedNow().inWholeMilliseconds >= budget) null else cursor++
+                            } ?: return@withPermit false
+                            if (index == queue.lastIndex) drained.complete(Unit)
+                            val (providerGroup,scraper) = queue[index]
+                            running.update { it + 1 }
+                            peak.update { maxOf(it,running.value) }
+                            try {
+                                val completion = withTimeoutOrNull(15000L) {
+                                    try { PluginRepository.executeScraper(
+                                        scraper = scraper,
+                                        tmdbId = pluginContentId(
+                                            videoId = targets.videoId,
+                                            season = targets.season,
+                                            episode = targets.episode,
+                                        ),
+                                        mediaType = targets.type,
+                                        season = targets.season,
+                                        episode = targets.episode,
+                                    ) } catch (e: Exception) { currentCoroutineContext().ensureActive(); Result.failure(e) }
+                                } ?: Result.failure<List<com.nuvio.app.features.plugins.PluginRuntimeResult>>(IllegalStateException("Sağlayıcı zaman aşımı"))
+                                currentCoroutineContext().ensureActive()
+                                onCompletion(completion.fold(
+                                    onSuccess = { results ->
+                                        if (results.isNotEmpty()) hits.update { it + 1 }
+                                        StreamLoadCompletion.PluginScraper(
+                                            addonId = providerGroup.addonId,
+                                            streams = results.map { result ->
+                                                result.toStreamItem(
+                                                    scraper = scraper,
+                                                    addonName = providerGroup.addonName,
+                                                    addonId = providerGroup.addonId,
+                                                    includeScraperNameInSubtitle = false,
+                                                )
+                                            },
+                                            error = null,
+                                        )
+                                    },
+                                    onFailure = { error ->
+                                        log.w(error) { "Plugin scraper failed: ${scraper.name}" }
+                                        StreamLoadCompletion.PluginScraper(
+                                            addonId = providerGroup.addonId,
+                                            streams = emptyList(),
+                                            error = error.message ?: getString(Res.string.streams_failed_to_load_scraper, scraper.name),
+                                        )
+                                    },
+                                ))
+                            } finally {
+                                running.update { it - 1 }
+                            }
+                            true
+                        }
+                        if (!processed) break
+                    }
+                }
             }
         }
+        saveCursor(cursor, queue.size - cursor)
+        ManagedSources.report("count=${cursor-offset} left=${queue.size-cursor} peak=${peak.value} hits=${hits.value} ms=${started.elapsedNow().inWholeMilliseconds}")
     }
 }
 

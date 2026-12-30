@@ -11,7 +11,12 @@ import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.Timeline
-import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.okhttp.OkHttpDataSource
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import kotlinx.coroutines.*
+import okhttp3.OkHttpClient
+import java.util.concurrent.TimeUnit
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
@@ -23,6 +28,41 @@ internal class LiveSession(context: Context, val store: LiveStore) {
     val channels = store.visible
     val guide = TvGuide(context.applicationContext)
     private val prefs = store.prefs
+    private val app = context.applicationContext
+    private val manager = app.getSystemService(ConnectivityManager::class.java)
+    private val client = OkHttpClient.Builder()
+        .connectTimeout(5,TimeUnit.SECONDS).readTimeout(9,TimeUnit.SECONDS)
+        .connectionPool(okhttp3.ConnectionPool(8, 45, TimeUnit.SECONDS)).build()
+    private var warming: Job? = null
+    private var lastTap = 0L
+    private var zapStart = 0L
+    private var fast = true
+    private fun preferred(i: Int): Int {
+        val row = channels[i]
+        val old = prefs.getString("source:${row.id}",null)
+        return store.lockedSource(i) ?: row.urls.indexOfFirst { sourceId(it) == old }.coerceAtLeast(0)
+    }
+
+    private fun warmNeighbors() {
+        if (!fast || !prefs.getBoolean("warmWifi",true)) return
+        val hosts = listOf(1,-1).mapNotNull { offset ->
+            val i = (index + offset).mod(channels.size)
+            android.net.Uri.parse(channels[i].urls[preferred(i)]).host
+        }.distinct()
+        warming?.cancel()
+        warming = CoroutineScope(Dispatchers.IO).launch {
+            delay(300)
+            val connectivity = manager ?: return@launch
+            val network = connectivity.activeNetwork ?: return@launch
+            val caps = connectivity.getNetworkCapabilities(network) ?: return@launch
+            if (!caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+                !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)) return@launch
+            for (host in hosts) {
+                ensureActive()
+                runCatching { network.getAllByName(host) }
+            }
+        }
+    }
     private val handler = Handler(Looper.getMainLooper())
     private val window = Timeline.Window()
     private var attempt = 0L
@@ -51,11 +91,12 @@ internal class LiveSession(context: Context, val store: LiveStore) {
 
     fun start(context: Context) {
         if (player != null || channels.isEmpty()) return
+        fast = prefs.getBoolean("fastZap",true)
         val render = DefaultRenderersFactory(context)
             .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
             .setEnableDecoderFallback(true)
         player = ExoPlayer.Builder(context,render).setLoadControl(DefaultLoadControl.Builder()
-            .setBufferDurationsMs(5000,20000,500,1600).build()).build().apply {
+            .setBufferDurationsMs(5000,20000,if (fast) 230 else 800,1600).build()).build().apply {
             setAudioAttributes(AudioAttributes.DEFAULT, true)
             setHandleAudioBecomingNoisy(true)
             addAnalyticsListener(events)
@@ -64,11 +105,16 @@ internal class LiveSession(context: Context, val store: LiveStore) {
     }
 
     fun stop() {
+        warming?.cancel()
+        lastTap = 0
         handler.removeCallbacksAndMessages(null)
         attempt++
         player?.removeAnalyticsListener(events)
         player?.release()
         player = null
+        // Closing idle TLS sockets may write close_notify. Never do that on the UI thread.
+        val pool = client.connectionPool
+        client.dispatcher.executorService.execute { pool.evictAll() }
         frame = false
     }
 
@@ -87,14 +133,30 @@ internal class LiveSession(context: Context, val store: LiveStore) {
 
     fun select(next: Int) {
         index = (next + channels.size) % channels.size
-        val old = prefs.getString("source:${channel.id}",null)
+        warming?.cancel()
         locked = store.lockedSource(index)
         temporary = false
         tried.clear()
-        tune(locked ?: channel.urls.indexOfFirst { sourceId(it) == old }.coerceAtLeast(0))
+        val now = SystemClock.elapsedRealtime()
+        val rapid = fast && now-lastTap < 300
+        zapStart = now
+        lastTap = now
+        val chosen = preferred(index)
+        if (rapid) {
+            handler.removeCallbacksAndMessages(null)
+            attempt++
+            player?.stop()
+            source = chosen
+            frame = false
+            confirmed = false
+            failed = false
+            message = "Yayın açılıyor…"
+            handler.postDelayed({ tune(chosen) }, 95L)
+        } else tune(chosen)
     }
 
     fun retry() {
+        zapStart = SystemClock.elapsedRealtime()
         tried.clear()
         tune(source)
     }
@@ -104,10 +166,12 @@ internal class LiveSession(context: Context, val store: LiveStore) {
         locked = null
         temporary = false
         tried.clear()
+        zapStart = SystemClock.elapsedRealtime()
         tune(position)
     }
 
     fun backup(unlock: Boolean) {
+        zapStart = SystemClock.elapsedRealtime()
         if (unlock) {
             store.lock(index,null)
             locked = null
@@ -151,12 +215,12 @@ internal class LiveSession(context: Context, val store: LiveStore) {
         frame = false
         audio = false
         message = "Yayın açılıyor…"
-        exo.stop()
-        exo.clearMediaItems()
         val url = channel.urls[source]
-        val http = DefaultHttpDataSource.Factory().setAllowCrossProtocolRedirects(true)
-            .setConnectTimeoutMs(5000).setReadTimeoutMs(9000)
-            .setDefaultRequestProperties(channel.headers.getOrNull(source).orEmpty())
+        val headers = channel.headers.getOrNull(source).orEmpty()
+        val http = OkHttpDataSource.Factory(client).apply {
+            setDefaultRequestProperties(headers)
+            headers["User-Agent"]?.let { setUserAgent(it) }
+        }
         val item = MediaItem.Builder().setUri(url).setMediaId(id.toString())
         if (alternate) item.setMimeType(if (url.substringBefore('?').endsWith(".m3u8",true))
             MimeTypes.VIDEO_MP2T else MimeTypes.APPLICATION_M3U8)
@@ -169,12 +233,12 @@ internal class LiveSession(context: Context, val store: LiveStore) {
     private fun arm() {
         handler.removeCallbacksAndMessages(null)
         if (pinned) {
-            val deadline = when (lastRetry) { 0 -> 5000L; 1 -> 12000L; else -> 25000L }
+            val deadline = when (lastRetry) { 0 -> 5000L; 1 -> 12000L; else -> prefs.getInt("lockSeconds",25).coerceIn(15,60)*1000L }
             handler.postDelayed({
                 if (lastRetry >= 2) fail()
                 else { lastRetry++; load() }
             }, (started + deadline - SystemClock.elapsedRealtime()).coerceAtLeast(0))
-        } else handler.postDelayed({ advance() }, if (frame && !audio) 10000L else 12000L)
+        } else handler.postDelayed({ advance() }, if (frame && !audio) 10000L else prefs.getInt("waitSeconds",12).coerceIn(8,25)*1000L)
     }
 
     private fun rememberSource() {
@@ -188,6 +252,9 @@ internal class LiveSession(context: Context, val store: LiveStore) {
         message = ""
         handler.removeCallbacksAndMessages(null)
         rememberSource()
+        warmNeighbors()
+        if ((app.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0)
+            android.util.Log.d("MamiZap","ready channel=${index+1} source=${source+1} elapsedMs=${SystemClock.elapsedRealtime()-zapStart}")
         prefs.edit().putString("last",channel.id).apply()
         store.record(channel.id)
         recent = prefs.ids("recent")
@@ -201,6 +268,8 @@ internal class LiveSession(context: Context, val store: LiveStore) {
         override fun onRenderedFirstFrame(eventTime: AnalyticsListener.EventTime, output: Any, renderTimeMs: Long) {
             if (!current(eventTime) || frame) return
             frame = true
+            if ((app.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0)
+                android.util.Log.d("MamiZap","frame channel=${index+1} elapsedMs=${SystemClock.elapsedRealtime()-zapStart}")
             message = ""
             if (!audio) arm()
             checkReady()

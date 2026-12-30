@@ -303,6 +303,11 @@ fun StreamsScreen(
                 containerColor = MaterialTheme.colorScheme.background.copy(alpha = 0.45f),
                 contentColor = MaterialTheme.colorScheme.onBackground,
             )
+            if (uiState.remainingProviders > 0 && !uiState.isAnyLoading) {
+                androidx.compose.material3.FilledTonalButton(onClick = {
+                    StreamsRepository.continueSearch(type,videoId,parentMetaId,seasonNumber,episodeNumber,manualSelection)
+                }) { Text("Diğer kaynaklarda ara (${uiState.remainingProviders})") }
+            }
         }
 
 

@@ -20,6 +20,10 @@ internal object ProviderFeed {
     private val slots = Semaphore(3)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     fun initialize(context: Context) {
+        ManagedSources.scanSeconds = context.getSharedPreferences("live_tv",0).getInt("scanSeconds",40).coerceIn(15,60)
+        if ((context.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0) {
+            ManagedSources.report = { android.util.Log.d("MamiScan",it) }
+        }
         ManagedSources.manifest = { url ->
             withContext(Dispatchers.IO) { download(url).decodeToString() }
         }

@@ -86,7 +86,13 @@ object StreamsRepository {
         )
     }
 
-    private fun load(type: String, videoId: String, parentMetaId: String?, season: Int?, episode: Int?, manualSelection: Boolean, forceRefresh: Boolean) {
+    fun continueSearch(type: String, videoId: String, parentMetaId: String?, season: Int?, episode: Int?, manualSelection: Boolean) {
+        if (_uiState.value.remainingProviders <= 0 || _uiState.value.isAnyLoading) return
+        PluginRepository.setLocalPluginSearchPaused(false)
+        load(type,videoId,parentMetaId,season,episode,manualSelection,forceRefresh = true,more = true)
+    }
+
+    private fun load(type: String, videoId: String, parentMetaId: String?, season: Int?, episode: Int?, manualSelection: Boolean, forceRefresh: Boolean, more: Boolean = false) {
         val pluginUiState = if (AppFeaturePolicy.pluginsEnabled) {
             PluginRepository.initialize()
             PluginRepository.uiState.value
@@ -100,7 +106,10 @@ object StreamsRepository {
             episode = episode,
             manualSelection = manualSelection,
         )
-        val requestKey = "$requestToken::pluginsGrouped=${pluginUiState.groupStreamsByRepository}"
+        val requestKey = "$requestToken::pluginsGrouped=${pluginUiState.groupStreamsByRepository}" +
+            ":${com.nuvio.app.ManagedSources.scanSeconds}:${pluginUiState.pluginsEnabled}:" +
+            pluginUiState.scrapers.filter { it.enabled }.joinToString { it.id + it.version } +
+            com.nuvio.app.ManagedSources.entries.joinToString { it.id + it.version }
         val currentState = _uiState.value
         if (
             !forceRefresh &&
@@ -467,10 +476,13 @@ object StreamsRepository {
                 null
             }
 
+            var remainingProviders = 0
             StreamSearchSessions.search(
                 profileId = ProfileRepository.activeProfileId,
                 targets = searchTargets,
                 forceRefresh = forceRefresh,
+                more = more,
+                onRemaining = { remainingProviders = it },
             ).collect { completion ->
                 when (completion) {
                     is StreamLoadCompletion.Addon -> {
@@ -526,7 +538,7 @@ object StreamsRepository {
             }
 
             // A search dropped before it finished leaves its remaining sources without a result.
-            _uiState.update { it.withoutPendingGroups() }
+            _uiState.update { it.withoutPendingGroups().copy(remainingProviders = remainingProviders) }
 
             launch {
                 DirectDebridStreamPreparer.prepare(
